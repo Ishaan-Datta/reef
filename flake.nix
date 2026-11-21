@@ -71,6 +71,18 @@
             maintainers = [ ];
           };
         };
+
+        devShells.default = pkgs.mkShell {
+          packages = with pkgs; [
+            bash
+            cargo
+            fish
+            just
+            jujutsu
+            openssh
+            rustc
+          ];
+        };
       }
     );
 }

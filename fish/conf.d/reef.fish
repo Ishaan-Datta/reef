@@ -59,12 +59,24 @@ end
 # --- Display/History Helpers ---
 # Sets up display overwrite and history tracking for bash commands.
 function __reef_flag_bash_cmd --argument-names cmd
-    if test "$reef_display" = bash
-        set -g __reef_display_original $cmd
+    # The ANSI display fixup can only redraw one terminal line. Leave
+    # multiline commands alone rather than corrupting the prompt/output.
+    if test "$reef_display" = bash; and not string match -q -r '\n' -- "$cmd"
+        set -g __reef_display_original "$cmd"
         set -g __reef_display_prompt (fish_prompt 2>/dev/null | string split \n)[-1]
     end
-    set -g __reef_bash_original $cmd
+    set -g __reef_bash_original "$cmd"
     set -g __reef_skip_history true
+end
+
+# Escape single quotes for a Fish single-quoted argument without dropping any
+# trailing newlines from the command. `string replace` writes one record-ending
+# newline, so remove exactly that newline rather than using a trimming command
+# substitution.
+function __reef_escape_bash_cmd --argument-names cmd
+    set -l output (string replace -a "'" "'\\''" -- "$cmd" | string collect -N)
+    set -l parts (string split -r -m 1 \n -- "$output")
+    printf %s "$parts[1]"
 end
 
 # --- Build T3 Fallback Command ---
@@ -153,7 +165,12 @@ function __reef_confirm_prompt --argument-names type display_str
 end
 
 function __reef_execute
-    set -l cmd (commandline)
+    # `commandline` writes the buffer followed by one output newline. Preserve
+    # the buffer as one value and remove exactly that output newline, retaining
+    # any newlines that are actually part of the pasted script.
+    set -l commandline_output (commandline | string collect -N)
+    set -l commandline_parts (string split -r -m 1 \n -- "$commandline_output")
+    set -l cmd "$commandline_parts[1]"
 
     if test -z "$cmd"
         __reef_chain_enter
@@ -177,9 +194,9 @@ function __reef_execute
             if not __reef_confirm_prompt source
                 return
             end
-            set -l safe_cmd (string replace -a "'" "'\\''" -- "$cmd")
+            set -l safe_cmd (__reef_escape_bash_cmd "$cmd" | string collect -N)
             commandline -r -- "reef bash-exec --env-diff -- '$safe_cmd' | source"
-            __reef_flag_bash_cmd $cmd
+            __reef_flag_bash_cmd "$cmd"
             __reef_chain_enter
             return
         end
@@ -194,40 +211,54 @@ function __reef_execute
             if not __reef_confirm_prompt daemon
                 return
             end
-            set -l safe_cmd (string replace -a "'" "'\\''" -- "$cmd")
+            set -l safe_cmd (__reef_escape_bash_cmd "$cmd" | string collect -N)
             commandline -r -- "__reef_daemon_or_fish $__reef_daemon_socket '$safe_cmd'"
-            __reef_flag_bash_cmd $cmd
+            __reef_flag_bash_cmd "$cmd"
             __reef_chain_enter
             return
         end
     end
 
     if reef detect --quick -- "$cmd" 2>/dev/null
-        set -l translated (reef translate -- "$cmd" 2>/dev/null)
-        set -l translate_status $status
-        if test $translate_status -eq 0; and test -n "$translated"
-            set -l oneliner (string join "; " -- $translated)
+        # Let Bash interpret detected multiline scripts directly. Besides being
+        # more compatible for heredocs, comments, continuations, and nested
+        # constructs, this avoids changing line-sensitive Bash semantics.
+        if string match -q -r '\n' -- "$cmd"
+            if not __reef_confirm_prompt passthrough
+                return
+            end
+            set -l safe_cmd (__reef_escape_bash_cmd "$cmd" | string collect -N)
+            set -l fallback (__reef_build_fallback "$safe_cmd" | string collect)
 
-            if not __reef_confirm_prompt translate $oneliner
+            __reef_flag_bash_cmd "$cmd"
+            commandline -r -- "$fallback"
+            __reef_chain_enter
+            return
+        end
+
+        set -l translated (reef translate -- "$cmd" 2>/dev/null | string collect -N)
+        set -l translate_status $pipestatus[1]
+        if test $translate_status -eq 0; and test -n "$translated"
+            if not __reef_confirm_prompt translate "$translated"
                 return
             end
 
-            # In bash display mode: flag for preexec to overwrite the
-            # displayed fish translation with the original bash
-            if test "$reef_display" = bash
-                set -g __reef_display_original $cmd
+            # Multiline translations cannot be safely redrawn by the one-line
+            # display fixup, even when the original Bash command was one line.
+            if test "$reef_display" = bash; and not string match -q -r '\n' -- "$translated"
+                set -g __reef_display_original "$cmd"
                 set -g __reef_display_prompt (fish_prompt 2>/dev/null | string split \n)[-1]
             end
 
             if test "$reef_history_mode" != fish
-                set -g __reef_bash_original $cmd
+                set -g __reef_bash_original "$cmd"
                 if test "$reef_history_mode" = both
-                    set -g __reef_fish_translation $oneliner
+                    set -g __reef_fish_translation "$translated"
                 end
                 set -g __reef_skip_history true
             end
 
-            commandline -r -- $oneliner
+            commandline -r -- "$translated"
             __reef_chain_enter
             return
         end
@@ -236,11 +267,11 @@ function __reef_execute
         if not __reef_confirm_prompt passthrough
             return
         end
-        set -l safe_cmd (string replace -a "'" "'\\''" -- "$cmd")
-        set -l fallback (__reef_build_fallback $safe_cmd)
+        set -l safe_cmd (__reef_escape_bash_cmd "$cmd" | string collect -N)
+        set -l fallback (__reef_build_fallback "$safe_cmd" | string collect)
 
-        __reef_flag_bash_cmd $cmd
-        commandline -r -- $fallback
+        __reef_flag_bash_cmd "$cmd"
+        commandline -r -- "$fallback"
         __reef_chain_enter
         return
     end
