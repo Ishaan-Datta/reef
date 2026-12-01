@@ -60,11 +60,13 @@ function source --description "reef: smart source — detects bash scripts and u
 
         # Use reef bash-exec if available, otherwise inline bash passthrough
         if command -q reef
-            reef bash-exec --env-diff -- $bash_cmd | builtin source
+            command reef bash-exec --env-diff -- "$bash_cmd" | builtin source
+            return $pipestatus[1]
         else
             # Inline fallback: source in bash, dump env, parse in fish
             set -l sentinel "__REEF_ENV_MARKER__"
-            set -l output (bash -c "$bash_cmd 2>/dev/null; echo $sentinel; env; echo $sentinel; pwd" 2>/dev/null)
+            set -l output (bash -c "$bash_cmd 2>/dev/null; reef_status=\$?; echo $sentinel; env; echo $sentinel; pwd; exit \$reef_status" 2>/dev/null)
+            set -l bash_status $status
 
             set -l in_env false
             set -l in_cwd false
@@ -100,8 +102,8 @@ function source --description "reef: smart source — detects bash scripts and u
                     end
                 end
             end
+            return $bash_status
         end
-        return 0
     else
         # Not bash — use the builtin source
         builtin source $argv

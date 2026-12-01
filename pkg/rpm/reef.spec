@@ -17,16 +17,6 @@ Reef makes bash syntax work seamlessly inside fish shell. No prefix commands,
 no mode switching, no learning curve. You type bash — fish runs it. Includes
 detection, AST translation, and bash passthrough with environment diffing.
 
-%package tools
-Summary:        Modern CLI tool wrappers for fish — grep→rg, find→fd, cat→bat, cd→zoxide
-Requires:       fish
-Recommends:     ripgrep fd-find sd dust procs eza bat zoxide
-
-%description tools
-Drop-in replacements that swap legacy coreutils for faster, modern alternatives.
-Each wrapper fully mimics the original tool's flag interface, translating GNU
-flags to their modern equivalents.
-
 %prep
 %autosetup -n %{name}-%{version}
 
@@ -53,17 +43,6 @@ install -Dm644 fish/conf.d/reef.fish %{buildroot}%{_datadir}/fish/vendor_conf.d/
 # License
 install -Dm644 LICENSE %{buildroot}%{_licensedir}/reef/LICENSE
 
-# --- reef-tools ---
-# Tool wrappers
-install -Dm644 fish/functions/tools/grep.fish %{buildroot}%{_datadir}/fish/vendor_functions.d/grep.fish
-install -Dm644 fish/functions/tools/find.fish %{buildroot}%{_datadir}/fish/vendor_functions.d/find.fish
-install -Dm644 fish/functions/tools/sed.fish %{buildroot}%{_datadir}/fish/vendor_functions.d/sed.fish
-install -Dm644 fish/functions/tools/du.fish %{buildroot}%{_datadir}/fish/vendor_functions.d/du.fish
-install -Dm644 fish/functions/tools/ps.fish %{buildroot}%{_datadir}/fish/vendor_functions.d/ps.fish
-install -Dm644 fish/functions/tools/ls.fish %{buildroot}%{_datadir}/fish/vendor_functions.d/ls.fish
-install -Dm644 fish/functions/tools/cat.fish %{buildroot}%{_datadir}/fish/vendor_functions.d/cat.fish
-install -Dm644 fish/conf.d/reef-tools.fish %{buildroot}%{_datadir}/fish/vendor_conf.d/reef-tools.fish
-
 %check
 cargo test --release --locked
 
@@ -78,17 +57,6 @@ cargo test --release --locked
 %{_datadir}/fish/vendor_functions.d/shopt.fish
 %{_datadir}/fish/vendor_functions.d/fish_command_not_found.fish
 %{_datadir}/fish/vendor_conf.d/reef.fish
-
-%files tools
-%license LICENSE
-%{_datadir}/fish/vendor_functions.d/grep.fish
-%{_datadir}/fish/vendor_functions.d/find.fish
-%{_datadir}/fish/vendor_functions.d/sed.fish
-%{_datadir}/fish/vendor_functions.d/du.fish
-%{_datadir}/fish/vendor_functions.d/ps.fish
-%{_datadir}/fish/vendor_functions.d/ls.fish
-%{_datadir}/fish/vendor_functions.d/cat.fish
-%{_datadir}/fish/vendor_conf.d/reef-tools.fish
 
 %changelog
 * Sun Feb 23 2026 Xavier B <zstud.dev@proton.me> - 0.3.0-1

@@ -3,23 +3,21 @@
 #
 # Usage:
 #   fish install.fish              Install core functions + conf.d
-#   fish install.fish --tools      Also install tool wrappers (grep→rg, find→fd, etc.)
-#   fish install.fish --all        Install everything
 #   fish install.fish --uninstall  Remove all reef-installed files
 
 set -l fish_functions ~/.config/fish/functions
 set -l fish_confd ~/.config/fish/conf.d
 set -l script_dir (status dirname)
-set -l install_tools false
 set -l uninstall false
 
 # Parse flags
 for arg in $argv
     switch $arg
-        case --tools --all
-            set install_tools true
         case --uninstall --remove
             set uninstall true
+        case '*'
+            echo "reef: unknown installer option '$arg'" >&2
+            exit 2
     end
 end
 
@@ -33,16 +31,6 @@ set -l core_functions \
     shopt.fish \
     fish_command_not_found.fish
 
-# Tool wrapper files
-set -l tool_functions \
-    grep.fish \
-    find.fish \
-    sed.fish \
-    du.fish \
-    ps.fish \
-    ls.fish \
-    cat.fish
-
 if test $uninstall = true
     echo "reef: uninstalling..."
     for f in $core_functions
@@ -51,19 +39,9 @@ if test $uninstall = true
             echo "  removed $f"
         end
     end
-    for f in $tool_functions
-        if test -f $fish_functions/$f
-            rm $fish_functions/$f
-            echo "  removed $f"
-        end
-    end
     if test -f $fish_confd/reef.fish
         rm $fish_confd/reef.fish
         echo "  removed conf.d/reef.fish"
-    end
-    if test -f $fish_confd/reef-tools.fish
-        rm $fish_confd/reef-tools.fish
-        echo "  removed conf.d/reef-tools.fish"
     end
     echo ""
     echo "reef: uninstalled. Restart fish or run 'exec fish' to deactivate."
@@ -85,28 +63,8 @@ for f in $core_functions
     end
 end
 
-# Install conf.d
-for f in $script_dir/conf.d/*.fish
-    set -l name (basename $f)
-    cp $f $fish_confd/$name
-    echo "  installed conf.d/$name"
-end
-
-# Tool wrappers (optional)
-if test $install_tools = true
-    echo ""
-    echo "reef: installing tool wrappers..."
-    for f in $tool_functions
-        if test -f $script_dir/functions/tools/$f
-            if test -f $fish_functions/$f
-                echo "  overwriting $f (existing backed up to $f.bak)"
-                cp $fish_functions/$f $fish_functions/$f.bak
-            end
-            cp $script_dir/functions/tools/$f $fish_functions/$f
-            echo "  installed $f (tool wrapper)"
-        end
-    end
-end
+install -m644 "$script_dir/conf.d/reef.fish" "$fish_confd/reef.fish"; or exit 1
+echo "  installed conf.d/reef.fish"
 
 echo ""
 echo "reef: fish components installed."

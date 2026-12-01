@@ -2,9 +2,8 @@ PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 FISHDIR ?= $(PREFIX)/share/fish/vendor_functions.d
 FISH_CONFDIR ?= $(PREFIX)/share/fish/vendor_conf.d
-FISH_TOOLSDIR ?= $(FISHDIR)
 
-.PHONY: all build install install-tools uninstall clean
+.PHONY: all build install uninstall clean
 
 all: build
 
@@ -25,13 +24,6 @@ install: build
 	# conf.d
 	install -Dm644 fish/conf.d/reef.fish $(DESTDIR)$(FISH_CONFDIR)/reef.fish
 
-install-tools: install
-	install -Dm644 fish/functions/tools/grep.fish $(DESTDIR)$(FISH_TOOLSDIR)/grep.fish
-	install -Dm644 fish/functions/tools/find.fish $(DESTDIR)$(FISH_TOOLSDIR)/find.fish
-	install -Dm644 fish/functions/tools/sed.fish $(DESTDIR)$(FISH_TOOLSDIR)/sed.fish
-	install -Dm644 fish/functions/tools/du.fish $(DESTDIR)$(FISH_TOOLSDIR)/du.fish
-	install -Dm644 fish/functions/tools/ps.fish $(DESTDIR)$(FISH_TOOLSDIR)/ps.fish
-
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/reef
 	rm -f $(DESTDIR)$(FISHDIR)/export.fish
@@ -43,12 +35,6 @@ uninstall:
 	rm -f $(DESTDIR)$(FISHDIR)/source.fish
 	rm -f $(DESTDIR)$(FISHDIR)/fish_command_not_found.fish
 	rm -f $(DESTDIR)$(FISH_CONFDIR)/reef.fish
-	# Tool wrappers
-	rm -f $(DESTDIR)$(FISH_TOOLSDIR)/grep.fish
-	rm -f $(DESTDIR)$(FISH_TOOLSDIR)/find.fish
-	rm -f $(DESTDIR)$(FISH_TOOLSDIR)/sed.fish
-	rm -f $(DESTDIR)$(FISH_TOOLSDIR)/du.fish
-	rm -f $(DESTDIR)$(FISH_TOOLSDIR)/ps.fish
 
 clean:
 	cargo clean

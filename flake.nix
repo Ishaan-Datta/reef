@@ -44,34 +44,6 @@
           };
         };
 
-        packages.reef-tools = pkgs.stdenv.mkDerivation {
-          pname = "reef-tools";
-          version = "0.3.0";
-
-          src = ./.;
-
-          installPhase = ''
-            # Tool wrappers → vendor_functions.d
-            install -Dm644 fish/functions/tools/grep.fish $out/share/fish/vendor_functions.d/grep.fish
-            install -Dm644 fish/functions/tools/find.fish $out/share/fish/vendor_functions.d/find.fish
-            install -Dm644 fish/functions/tools/sed.fish $out/share/fish/vendor_functions.d/sed.fish
-            install -Dm644 fish/functions/tools/du.fish $out/share/fish/vendor_functions.d/du.fish
-            install -Dm644 fish/functions/tools/ps.fish $out/share/fish/vendor_functions.d/ps.fish
-            install -Dm644 fish/functions/tools/ls.fish $out/share/fish/vendor_functions.d/ls.fish
-            install -Dm644 fish/functions/tools/cat.fish $out/share/fish/vendor_functions.d/cat.fish
-
-            # conf.d
-            install -Dm644 fish/conf.d/reef-tools.fish $out/share/fish/vendor_conf.d/reef-tools.fish
-          '';
-
-          meta = with pkgs.lib; {
-            description = "Modern CLI tool wrappers for fish — grep→rg, find→fd, sed→sd, ls→eza, cat→bat, cd→zoxide";
-            homepage = "https://github.com/ZStud/reef";
-            license = licenses.mit;
-            maintainers = [ ];
-          };
-        };
-
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
             bash
@@ -82,6 +54,9 @@
             openssh
             rustc
           ];
+          shellHook = ''
+            just
+          '';
         };
       }
     );

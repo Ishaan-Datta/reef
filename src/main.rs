@@ -70,7 +70,11 @@ fn main() {
                 }
                 "exec" => {
                     let cmd = collect_after_dashdash(&args[3..]);
-                    let exit_code = reef::daemon::exec(&socket, &cmd);
+                    let keep_127_output = args[3..]
+                        .iter()
+                        .take_while(|arg| arg.as_str() != "--")
+                        .any(|arg| arg == "--keep-127-output");
+                    let exit_code = reef::daemon::exec_with_127_output(&socket, &cmd, keep_127_output);
                     process::exit(exit_code);
                 }
                 // Internal: called by `start` to run the daemon loop

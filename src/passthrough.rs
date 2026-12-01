@@ -5,7 +5,7 @@
 
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 use crate::env_diff::{self, EnvSnapshot};
 use crate::state;
@@ -45,7 +45,7 @@ pub fn bash_exec(command: &str) -> i32 {
 
     // Run the user's command in bash with output to stderr (so user sees it),
     // then dump env to stdout (for fish to eval).
-    let script = build_script(&shell_escape_for_bash(command), " >&2", true);
+    let script = build_script(&shell_escape_for_bash(command), " >&2");
 
     let output = match Command::new("bash")
         .args(["-c", &script])
@@ -61,19 +61,8 @@ pub fn bash_exec(command: &str) -> i32 {
         }
     };
 
-    // Preserve signal information: on Unix, a process killed by signal has
-    // no exit code. Fall back to 128 + signal number (shell convention).
-    #[cfg(unix)]
-    let exit_code = {
-        use std::os::unix::process::ExitStatusExt;
-        output.status.code().unwrap_or_else(|| {
-            output.status.signal().map_or(1, |sig| 128 + sig)
-        })
-    };
-    #[cfg(not(unix))]
-    let exit_code = output.status.code().unwrap_or(1);
     diff_and_print_env(&before, &output.stdout);
-    exit_code
+    bash_exit_code(output.status)
 }
 
 /// Execute a command through bash and only print environment diff as
@@ -98,7 +87,7 @@ pub fn bash_exec_env_diff(command: &str) -> i32 {
 
     // Run the command and capture env afterward — all in one bash invocation.
     // Suppress command stdout/stderr since we only want the env diff.
-    let script = build_script(&shell_escape_for_bash(command), " >/dev/null 2>&1", false);
+    let script = build_script(&shell_escape_for_bash(command), " >/dev/null 2>&1");
 
     let output = match Command::new("bash").args(["-c", &script]).output() {
         Ok(o) => o,
@@ -110,21 +99,7 @@ pub fn bash_exec_env_diff(command: &str) -> i32 {
 
     diff_and_print_env(&before, &output.stdout);
 
-    if output.status.success() {
-        0
-    } else {
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::ExitStatusExt;
-            output.status.code().unwrap_or_else(|| {
-                output.status.signal().map_or(1, |sig| 128 + sig)
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            output.status.code().unwrap_or(1)
-        }
-    }
+    bash_exit_code(output.status)
 }
 
 /// Execute a command through bash with state file persistence.
@@ -151,7 +126,7 @@ pub fn bash_exec_with_state(command: &str, state_path: &Path) -> i32 {
 
     let prefix = state::state_prefix(state_path);
     let escaped = shell_escape_for_bash(command);
-    let body = build_script(&escaped, " >&2", true);
+    let body = build_script(&escaped, " >&2");
 
     let mut script = String::with_capacity(prefix.len() + body.len());
     script.push_str(&prefix);
@@ -171,17 +146,23 @@ pub fn bash_exec_with_state(command: &str, state_path: &Path) -> i32 {
         }
     };
 
-    #[cfg(unix)]
-    let exit_code = {
-        use std::os::unix::process::ExitStatusExt;
-        output.status.code().unwrap_or_else(|| {
-            output.status.signal().map_or(1, |sig| 128 + sig)
-        })
-    };
-    #[cfg(not(unix))]
-    let exit_code = output.status.code().unwrap_or(1);
     diff_and_print_env_save_state(&before, &output.stdout, state_path);
-    exit_code
+    bash_exit_code(output.status)
+}
+
+pub(crate) fn bash_exit_code(status: ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal().map_or(1, |signal| 128 + signal)
+    }
+    #[cfg(not(unix))]
+    {
+        1
+    }
 }
 
 /// Extract env and cwd sections from bash stdout (after sentinel markers).
@@ -229,33 +210,27 @@ fn diff_and_print_env_save_state(before: &EnvSnapshot, raw_stdout: &[u8], state_
 
 /// Build a bash script that evals the command with the given redirect suffix,
 /// then dumps env markers + env -0 + cwd for the diff.
-fn build_script(escaped_cmd: &str, redirect: &str, track_exit: bool) -> String {
+fn build_script(escaped_cmd: &str, redirect: &str) -> String {
     let mut s = String::with_capacity(escaped_cmd.len() + 100);
     s.push_str("eval ");
     s.push_str(escaped_cmd);
     s.push_str(redirect);
-    s.push('\n');
-    if track_exit {
-        s.push_str("__reef_exit=$?\n");
-    }
+    s.push_str("\n__reef_exit=$?\n");
     // Use printf with null bytes for sentinels — prevents collisions with any output
-    s.push_str("printf '\\0__REEF_ENV__\\0'\nenv -0\nprintf '\\0__REEF_CWD__\\0'\npwd");
-    if track_exit {
-        s.push_str("\nexit $__reef_exit");
-    }
+    s.push_str("printf '\\0__REEF_ENV__\\0'\nenv -0\nprintf '\\0__REEF_CWD__\\0'\npwd\nexit \"$__reef_exit\"");
     s
 }
 
 /// Escape a command string for embedding in a bash `eval` statement.
 /// We single-quote the entire thing to prevent any interpretation.
-fn shell_escape_for_bash(s: &str) -> String {
+pub(crate) fn shell_escape_for_bash(s: &str) -> String {
     let mut result = String::with_capacity(s.len() + 2);
     result.push('\'');
-    for &b in s.as_bytes() {
-        if b == b'\'' {
+    for ch in s.chars() {
+        if ch == '\'' {
             result.push_str("'\\''");
         } else {
-            result.push(b as char);
+            result.push(ch);
         }
     }
     result.push('\'');
@@ -292,6 +267,11 @@ mod tests {
         // This test verifies that bash_exec_env_diff runs without error
         let code = bash_exec_env_diff("export __REEF_TEST_ED_VAR=test_val");
         assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn bash_exec_env_diff_preserves_failure_after_environment_changes() {
+        assert_eq!(bash_exec_env_diff("export REEF_EXIT_TEST=yes; false"), 1);
     }
 
     #[test]

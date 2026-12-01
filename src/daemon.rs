@@ -16,6 +16,7 @@ use std::process::{Command, Stdio};
 use std::{fs, process};
 
 use crate::env_diff::{self, EnvSnapshot};
+use crate::passthrough::{bash_exit_code, shell_escape_for_bash};
 
 /// Null-delimited sentinel markers used in the bash protocol.
 /// Null bytes avoid collisions with any command output.
@@ -23,6 +24,7 @@ const ENV_SENTINEL: &str = "\0__REEF_DAEMON_ENV__\0";
 const CWD_SENTINEL: &str = "\0__REEF_DAEMON_CWD__\0";
 const EXIT_SENTINEL: &str = "\0__REEF_DAEMON_EXIT__\0";
 const DONE_SENTINEL: &str = "\0__REEF_DAEMON_DONE__\0";
+const TERMINATED_SENTINEL: &str = "\0__REEF_DAEMON_TERMINATED__\0";
 
 /// Magic command sent by `stop()` to shut down the daemon.
 const SHUTDOWN_CMD: &str = "__REEF_SHUTDOWN__";
@@ -39,6 +41,12 @@ const PONG_RESPONSE: &[u8] = b"__REEF_PONG__\n";
 /// Returns the command's exit code.
 #[must_use]
 pub fn exec(socket_path: &str, command: &str) -> i32 {
+    exec_with_127_output(socket_path, command, false)
+}
+
+/// Send a command and optionally display its output and sync state on status 127.
+#[must_use]
+pub fn exec_with_127_output(socket_path: &str, command: &str, keep_127_output: bool) -> i32 {
     let mut stream = match UnixStream::connect(socket_path) {
         Ok(s) => s,
         Err(e) => {
@@ -83,7 +91,7 @@ pub fn exec(socket_path: &str, command: &str) -> i32 {
         }
     }
 
-    parse_and_print_response(&before, &response)
+    parse_and_print_response(&before, &response, keep_127_output)
 }
 
 /// Tell the daemon to shut down.
@@ -127,9 +135,20 @@ pub fn status(socket_path: &str) -> bool {
 }
 
 /// Parse the daemon response: extract user output, env diff, and exit code.
-fn parse_and_print_response(before: &EnvSnapshot, response: &[u8]) -> i32 {
-    let data = String::from_utf8_lossy(response);
+fn parse_and_print_response(before: &EnvSnapshot, response: &[u8], keep_127_output: bool) -> i32 {
+    if let Some(position) = response
+        .windows(TERMINATED_SENTINEL.len())
+        .rposition(|window| window == TERMINATED_SENTINEL.as_bytes())
+    {
+        let _ = io::stderr().write_all(&response[..position]);
+        let terminated = String::from_utf8_lossy(&response[position + TERMINATED_SENTINEL.len()..]);
+        return terminated
+            .strip_suffix(DONE_SENTINEL)
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(1);
+    }
 
+    let data = String::from_utf8_lossy(response);
     // Response format:
     //   <user_output>ENV_SENTINEL<env_data>CWD_SENTINEL<cwd>EXIT_SENTINEL<code>DONE_SENTINEL
 
@@ -156,9 +175,8 @@ fn parse_and_print_response(before: &EnvSnapshot, response: &[u8]) -> i32 {
     let done_pos = after_exit.find(DONE_SENTINEL).unwrap_or(after_exit.len());
     let exit_code: i32 = after_exit[..done_pos].trim().parse().unwrap_or(1);
 
-    // Exit 127 = command not found in bash. Suppress the error message
-    // so the fish wrapper can fall back to trying it as a fish command.
-    if exit_code == 127 {
+    // Retain the legacy behavior for callers that retry in Fish on status 127.
+    if exit_code == 127 && !keep_127_output {
         return 127;
     }
 
@@ -304,38 +322,35 @@ pub fn serve(socket_path: &str) {
         // Build the bash script to execute
         let script = build_daemon_script(&command);
 
-        // Send to bash
-        if writeln!(writer, "{script}").is_err() || writer.flush().is_err() {
-            // Bash process died
-            let _ = stream.write_all(b"reef daemon: bash process died\n");
-            let _ = bash.kill();
-            let _ = fs::remove_file(socket_path);
-            return;
-        }
-
-        // Read bash output until DONE_SENTINEL
+        // Read through the response terminator, or EOF if a command exits Bash.
         let mut response = Vec::with_capacity(4096);
-        loop {
-            let mut line = Vec::new();
-            match reader.read_until(b'\n', &mut line) {
-                Ok(0) | Err(_) => break, // EOF or error — bash died
-                Ok(_) => {
-                    response.extend_from_slice(&line);
-                    if contains_sentinel(&response, DONE_SENTINEL) {
-                        break;
+        if writeln!(writer, "{script}").is_ok() && writer.flush().is_ok() {
+            let complete = loop {
+                let line_start = response.len();
+                match reader.read_until(b'\n', &mut response) {
+                    Ok(0) => break false,
+                    Ok(_) if contains_sentinel(&response[line_start..], DONE_SENTINEL) => {
+                        break true;
+                    }
+                    Ok(_) => (),
+                    Err(_) => {
+                        let _ = bash.kill();
+                        break false;
                     }
                 }
+            };
+            if complete {
+                let _ = stream.write_all(&response);
+                continue;
             }
         }
 
-        // Send response back to client
+        drop(writer);
+        let code = bash.wait().map_or(1, bash_exit_code);
+        let _ = fs::remove_file(socket_path);
         let _ = stream.write_all(&response);
-
-        // Check if bash is still alive
-        if let Some(_status) = bash.try_wait().ok().flatten() {
-            let _ = fs::remove_file(socket_path);
-            return;
-        }
+        let _ = write!(stream, "{TERMINATED_SENTINEL}{code}{DONE_SENTINEL}");
+        return;
     }
 }
 
@@ -346,17 +361,7 @@ pub fn serve(socket_path: &str) {
 /// 2. Captures exit code
 /// 3. Prints env dump with null-delimited sentinels
 fn build_daemon_script(command: &str) -> String {
-    // Escape command for eval (single-quote it)
-    let mut escaped = String::with_capacity(command.len() + 2);
-    escaped.push('\'');
-    for &b in command.as_bytes() {
-        if b == b'\'' {
-            escaped.push_str("'\\''");
-        } else {
-            escaped.push(b as char);
-        }
-    }
-    escaped.push('\'');
+    let escaped = shell_escape_for_bash(command);
 
     let mut s = String::with_capacity(escaped.len() + 256);
     s.push_str("eval ");
@@ -426,7 +431,7 @@ mod tests {
         response.extend_from_slice(b"42");
         response.extend_from_slice(DONE_SENTINEL.as_bytes());
 
-        let exit_code = parse_and_print_response(&before, &response);
+        let exit_code = parse_and_print_response(&before, &response, false);
         assert_eq!(exit_code, 42);
     }
 }
