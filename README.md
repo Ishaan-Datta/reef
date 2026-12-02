@@ -41,7 +41,7 @@ reef confirm on            # preview translations before executing
 reef confirm off           # execute immediately (default)
 reef persist off           # fresh bash each command (default)
 reef persist state         # exported vars persist across commands
-reef persist full          # persistent bash coprocess — everything persists
+reef persist full          # keep Bash functions and aliases, sync Fish exports and directory
 ```
 
 Any setting command accepts `--silent` to suppress the confirmation echo:

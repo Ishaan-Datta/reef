@@ -204,7 +204,11 @@ cd "$original_dir"
 
 set -g reef_persist_mode full
 set -g __reef_daemon_socket "$__test_dir/bash socket"
+set -gx REEF_DAEMON_AT_START stale
 command reef daemon start --socket "$__reef_daemon_socket"; or fail 'could not start daemon'
+set -e REEF_DAEMON_AT_START
+command reef daemon exec --socket "$__reef_daemon_socket" -- '[[ ! -v REEF_DAEMON_AT_START ]]'
+or fail 'daemon kept an export removed before the first command'
 reset_case "$failing"
 __reef_execute
 string match -q '__reef_run_bash daemon exec *' -- "$__reef_pending_command"; or fail 'daemon fallback was not selected'
@@ -216,6 +220,43 @@ __reef_execute
 eval "$__test_replacement"
 test $status = 127; or fail 'explicit Bash status 127 was lost'
 test "$REEF_MULTILINE_TEST" = updated; or fail 'daemon discarded the environment on explicit status 127'
+
+# Keep Bash definitions while Fish loads, reloads, and unloads project state.
+set -l project "$__test_dir/project 'name'"\n
+set -l changes "$__test_dir/daemon changes"
+mkdir -p -- "$project"; or fail 'could not create project directory'
+touch "$project/project-marker"; or fail 'could not create project marker'
+__reef_run_bash daemon exec --socket "$__reef_daemon_socket" -- 'shopt -s expand_aliases
+REEF_BASH_LOCAL=kept
+reef_test_function() { [[ $REEF_BASH_LOCAL == kept ]]; }
+alias reef_test_alias=reef_test_function'; or fail 'could not define Bash function and alias'
+
+set -gx REEF_PROJECT_LOAD first
+set -gx REEF_PROJECT_REMOVE present
+cd "$project"; or fail 'could not enter project directory'
+command reef daemon exec --socket "$__reef_daemon_socket" -- 'reef_test_alias && [[ -f project-marker && $REEF_PROJECT_LOAD == first && $REEF_PROJECT_REMOVE == present ]]' > "$changes"
+or fail 'daemon did not see Fish project state or retain Bash definitions'
+test ! -s "$changes"; or fail 'daemon sent Fish project state back as changes'
+
+set -gx REEF_PROJECT_LOAD "reload: it's café"\n'and a \ backslash'
+set -e REEF_PROJECT_REMOVE
+command reef daemon exec --socket "$__reef_daemon_socket" -- 'reef_test_alias && [[ -f project-marker && -v REEF_PROJECT_LOAD && ! -v REEF_PROJECT_REMOVE ]]' > "$changes"
+or fail 'daemon did not reconcile changed and removed Fish exports'
+test ! -s "$changes"; or fail 'daemon sent the Fish reload back as changes'
+
+__reef_run_bash daemon exec --socket "$__reef_daemon_socket" -- 'export REEF_ROUND_TRIP="$REEF_PROJECT_LOAD" REEF_TEST_PATH=":/first dir:/second dir:" REEF_EMPTY=""; unset REEF_PROJECT_LOAD; cd ..'
+or fail 'daemon could not apply Bash changes'
+test "$REEF_ROUND_TRIP" = "reload: it's café"\n'and a \ backslash'; or fail 'daemon changed the value during the round trip'
+test (string join : -- $REEF_TEST_PATH) = ':/first dir:/second dir:'; or fail 'daemon changed PATH entries'
+set -q REEF_EMPTY; and test -z "$REEF_EMPTY"; or fail 'daemon lost an empty export'
+not set -q REEF_PROJECT_LOAD; or fail 'daemon lost a Bash unset'
+test "$PWD" = "$__test_dir"; or fail 'daemon lost a Bash directory change'
+
+cd "$original_dir"; or fail 'could not leave project directory'
+command reef daemon exec --socket "$__reef_daemon_socket" -- 'reef_test_alias && [[ ! -e project-marker && ! -v REEF_PROJECT_LOAD ]]' > "$changes"
+or fail 'daemon did not follow Fish out of the project'
+test ! -s "$changes"; or fail 'daemon sent the Fish directory change back as a change'
+
 reset_case 'export REEF_MULTILINE_TEST=terminating; exit 43'
 __reef_execute
 eval "$__test_replacement"

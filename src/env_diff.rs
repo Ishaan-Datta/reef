@@ -5,6 +5,8 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt::Write;
+use std::ops::Deref;
 
 /// Variables that are internal to bash and should not be synced to fish.
 /// Sorted by ASCII byte order for O(log n) binary search.
@@ -60,18 +62,12 @@ const SKIP_VARS: &[&str] = &[
 
 /// A snapshot of the shell environment at a point in time.
 #[derive(Debug, Clone)]
-pub struct EnvSnapshot {
-    vars: HashMap<String, String>,
-    cwd: String,
+pub struct EnvSnapshot<T = String> {
+    vars: HashMap<String, T>,
+    cwd: T,
 }
 
 impl EnvSnapshot {
-    /// Create a snapshot from the given variables and working directory.
-    #[must_use]
-    pub fn new(vars: HashMap<String, String>, cwd: String) -> Self {
-        EnvSnapshot { vars, cwd }
-    }
-
     /// Capture the current process environment, skipping bash-internal vars.
     #[must_use]
     pub fn capture_current() -> Self {
@@ -81,6 +77,14 @@ impl EnvSnapshot {
         let cwd = std::env::current_dir()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
+        EnvSnapshot { vars, cwd }
+    }
+}
+
+impl<T> EnvSnapshot<T> {
+    /// Create a snapshot from the given variables and working directory.
+    #[must_use]
+    pub fn new(vars: HashMap<String, T>, cwd: T) -> Self {
         EnvSnapshot { vars, cwd }
     }
 
@@ -94,8 +98,7 @@ impl EnvSnapshot {
     /// assert!(snap.vars().contains_key("HOME"));
     /// ```
     #[must_use]
-    #[allow(dead_code)] // public API for downstream consumers
-    pub fn vars(&self) -> &HashMap<String, String> {
+    pub fn vars(&self) -> &HashMap<String, T> {
         &self.vars
     }
 
@@ -109,17 +112,21 @@ impl EnvSnapshot {
     /// assert!(!snap.cwd().is_empty());
     /// ```
     #[must_use]
-    #[allow(dead_code)] // public API for downstream consumers
-    pub fn cwd(&self) -> &str {
+    pub fn cwd(&self) -> &T::Target
+    where
+        T: Deref,
+    {
         &self.cwd
     }
+}
 
+impl<T: AsRef<[u8]> + PartialEq> EnvSnapshot<T> {
     /// Diff two snapshots, writing fish commands into a single buffer.
     ///
     /// Appends newline-separated commands like `set -gx VAR value`,
     /// `set -e VAR`, or `cd /new/path` to `out`. Uses a single allocation
     /// instead of one `String` per command.
-    pub fn diff_into(&self, after: &EnvSnapshot, out: &mut String) {
+    pub fn diff_into(&self, after: &Self, out: &mut String) {
         // New or changed variables
         for (key, new_val) in &after.vars {
             if should_skip_var(key) {
@@ -136,15 +143,16 @@ impl EnvSnapshot {
                 out.push_str(key);
                 out.push(' ');
                 // PATH-like variables: split on : for fish list semantics
-                if key.ends_with("PATH") && new_val.contains(':') {
-                    for (i, part) in new_val.split(':').enumerate() {
+                let value = new_val.as_ref();
+                if key.ends_with("PATH") {
+                    for (i, part) in value.split(|&b| b == b':').enumerate() {
                         if i > 0 {
                             out.push(' ');
                         }
-                        out.push_str(part);
+                        out.push_str(&shell_escape(part));
                     }
                 } else {
-                    out.push_str(&shell_escape(new_val));
+                    out.push_str(&shell_escape(value));
                 }
                 out.push('\n');
             }
@@ -163,9 +171,9 @@ impl EnvSnapshot {
         }
 
         // Changed directory
-        if !after.cwd.is_empty() && self.cwd != after.cwd {
+        if !after.cwd.as_ref().is_empty() && self.cwd != after.cwd {
             out.push_str("cd ");
-            out.push_str(&shell_escape(&after.cwd));
+            out.push_str(&shell_escape(after.cwd.as_ref()));
             out.push('\n');
         }
     }
@@ -175,8 +183,7 @@ impl EnvSnapshot {
     /// Convenience wrapper around [`diff_into`](Self::diff_into) that allocates
     /// and returns a new `String`.
     #[must_use]
-    #[allow(dead_code)]
-    pub fn diff(&self, after: &EnvSnapshot) -> String {
+    pub fn diff(&self, after: &Self) -> String {
         let mut out = String::new();
         self.diff_into(after, &mut out);
         out
@@ -186,25 +193,26 @@ impl EnvSnapshot {
 /// Parse null-separated environment output (from `env -0`).
 #[must_use]
 pub fn parse_null_separated_env(data: &str) -> HashMap<String, String> {
-    let mut vars = HashMap::new();
+    parse_env_entries(data.as_bytes())
+        .filter_map(|(key, value)| {
+            Some((key.to_owned(), std::str::from_utf8(value).ok()?.to_owned()))
+        })
+        .collect()
+}
 
-    // env -0 outputs VAR=value\0VAR=value\0...
-    for entry in data.split('\0') {
-        let entry = entry.trim_start_matches('\n');
-        if entry.is_empty() {
-            continue;
-        }
-        if let Some(eq_pos) = entry.find('=') {
-            let key = &entry[..eq_pos];
-            let value = &entry[eq_pos + 1..];
-            // Skip entries that don't look like valid variable names
-            if !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                vars.insert(key.to_string(), value.to_string());
-            }
-        }
-    }
+/// Parse `env -0` entries while preserving the original bytes of each value.
+pub(crate) fn parse_env_entries(data: &[u8]) -> impl Iterator<Item = (&str, &[u8])> {
+    data.split(|&b| b == 0).filter_map(|entry| {
+        let eq_pos = entry.iter().position(|&b| b == b'=')?;
+        let key = std::str::from_utf8(&entry[..eq_pos]).ok()?;
+        is_var_name(key).then_some((key, &entry[eq_pos + 1..]))
+    })
+}
 
-    vars
+fn is_var_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    matches!(bytes.next(), Some(b) if b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Check if a variable should be skipped during env sync.
@@ -215,22 +223,30 @@ pub(crate) fn should_skip_var(name: &str) -> bool {
 
 /// Escape a string for safe use in fish shell commands.
 /// Returns `Cow::Borrowed` when no escaping is needed (avoids allocation).
-fn shell_escape(s: &str) -> Cow<'_, str> {
+fn shell_escape(bytes: &[u8]) -> Cow<'_, str> {
+    let Ok(s) = std::str::from_utf8(bytes) else {
+        let mut escaped = String::with_capacity(bytes.len() * 4);
+        for byte in bytes {
+            let _ = write!(escaped, "\\X{byte:02x}");
+        }
+        return Cow::Owned(escaped);
+    };
     // If it's simple (alphanumeric, slashes, dots, hyphens), no quoting needed
-    if s.bytes().all(|b| {
-        b.is_ascii_alphanumeric()
-            || matches!(b, b'/' | b'.' | b'-' | b'_' | b':' | b'~' | b'+' | b',')
-    }) {
+    if !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_' | b':' | b'+' | b',')
+        })
+    {
         return Cow::Borrowed(s);
     }
     // Otherwise, single-quote it (escaping any internal single quotes)
     let mut result = String::with_capacity(s.len() + 2);
     result.push('\'');
-    for &b in s.as_bytes() {
-        if b == b'\'' {
-            result.push_str("'\\''");
-        } else {
-            result.push(b as char);
+    for ch in s.chars() {
+        match ch {
+            '\'' => result.push_str("'\\''"),
+            '\\' => result.push_str("\\\\"),
+            _ => result.push(ch),
         }
     }
     result.push('\'');
@@ -320,18 +336,18 @@ mod tests {
 
     #[test]
     fn shell_escape_simple() {
-        assert_eq!(shell_escape("/usr/bin"), "/usr/bin");
-        assert_eq!(shell_escape("hello"), "hello");
+        assert_eq!(shell_escape(b"/usr/bin"), "/usr/bin");
+        assert_eq!(shell_escape(b"hello"), "hello");
     }
 
     #[test]
     fn shell_escape_spaces() {
-        assert_eq!(shell_escape("hello world"), "'hello world'");
+        assert_eq!(shell_escape(b"hello world"), "'hello world'");
     }
 
     #[test]
     fn shell_escape_quotes() {
-        assert_eq!(shell_escape("it's"), "'it'\\''s'");
+        assert_eq!(shell_escape(b"it's"), "'it'\\''s'");
     }
 
     #[test]
