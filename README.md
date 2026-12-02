@@ -1,10 +1,14 @@
 # reef
 
-Bash compatibility layer for the [fish shell][fish]. Paste Bash commands at an
-interactive fish prompt and run them directly.
+Bash compatibility layer for the [fish shell][fish]. Paste Bash commands
+directly into an interactive Fish 4.0 or newer session. Reef shows the original
+Bash in the terminal and records it in Fish history.
 
 Reef translates common Bash syntax to fish and falls back to Bash when a command
 cannot be translated.
+
+On ANSI terminals, Reef displays the submitted Bash beside your prompt.
+When Reef cannot safely position the text, it displays it on the following line.
 
 - Shell builtins such as `export` and `unset`
 - Bash loops, conditionals, and arithmetic expansion
@@ -33,11 +37,6 @@ reef confirm on
 reef on                    # enable reef (default)
 reef off                   # disable — raw fish, no translation
 reef status                # show current settings
-reef display bash          # show commands as you typed them (default)
-reef display fish          # show the fish translation on the commandline
-reef history bash          # log your original bash input to history (default)
-reef history fish          # log translated fish commands to history
-reef history both          # log both
 reef confirm on            # preview translations before executing
 reef confirm off           # execute immediately (default)
 reef persist off           # fresh bash each command (default)
@@ -112,6 +111,16 @@ Run the test suite in the development shell.
 ```sh
 nix develop --command just test
 ```
+
+With tmux installed, run the terminal regression in the development shell.
+
+```sh
+nix develop --command just test-interactive
+```
+
+Use `nix develop .#interactive` to get tmux from Nix.
+Set `REEF_ASYNC_PROMPT_FILE` to the plugin's `conf.d/__async_prompt.fish` file
+to exercise the same regression with fish-async-prompt.
 
 ## License
 

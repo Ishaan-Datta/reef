@@ -10,7 +10,7 @@ Vcs-Browser: https://github.com/ZStud/reef
 
 Package: reef
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends}, fish (>= 3.0), bash
+Depends: ${shlibs:Depends}, ${misc:Depends}, fish (>= 4.0), bash
 Description: Bash compatibility layer for fish shell
  Reef makes bash syntax work seamlessly inside fish shell. No prefix commands,
  no mode switching, no learning curve. You type bash — fish runs it.

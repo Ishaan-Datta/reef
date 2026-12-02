@@ -44,19 +44,26 @@
           };
         };
 
-        devShells.default = pkgs.mkShell {
-          packages = with pkgs; [
-            bash
-            cargo
-            fish
-            just
-            jujutsu
-            openssh
-            rustc
-          ];
-          shellHook = ''
-            just
-          '';
+        devShells = rec {
+          default = pkgs.mkShell {
+            packages = with pkgs; [
+              bash
+              cargo
+              fish
+              just
+              jujutsu
+              openssh
+              rustc
+            ];
+            shellHook = ''
+              just
+            '';
+          };
+
+          interactive = pkgs.mkShell {
+            inputsFrom = [ default ];
+            packages = [ pkgs.tmux ];
+          };
         };
       }
     );

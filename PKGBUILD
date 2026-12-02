@@ -25,7 +25,7 @@ build() {
 
 package() {
     pkgdesc="Bash compatibility layer for fish shell — paste bash, it just works"
-    depends=('fish' 'bash')
+    depends=('fish>=4.0' 'bash')
 
     cd "$pkgbase-$pkgver"
 

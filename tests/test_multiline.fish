@@ -7,6 +7,7 @@ if not test -x "$REEF_BIN"
     exit 1
 end
 set -gx PATH (path dirname "$REEF_BIN") $PATH
+set -g fish_history ''
 
 function fish_should_add_to_history
     return 1
@@ -17,8 +18,9 @@ builtin source "$root/fish/conf.d/reef.fish"
 set -g __test_input ''
 set -g __test_replacement
 set -g __test_chained false
+set -g __test_reader_execute false
 
-# Model the parts of the interactive reader used by __reef_execute.
+# Model the editor. The terminal test exercises the real repaint and history.
 function commandline
     if test (count $argv) -eq 0
         printf '%s\n' "$__test_input"
@@ -26,6 +28,8 @@ function commandline
         set -g __test_replacement "$argv[3]"
     else if test "$argv[1]" = --paging-mode
         return 1
+    else if test "$argv[1]" = -f; and contains -- execute $argv[2..]
+        set -g __test_reader_execute true
     else
         echo "unexpected commandline invocation: $argv" >&2
         return 1
@@ -43,6 +47,7 @@ function reset_case --argument-names input
     set -e __test_atuin_input
     set -g __test_capture_count 0
     set -g __test_chained false
+    set -g __test_reader_execute false
 end
 
 function _atuin_preexec --on-event fish_preexec
@@ -51,7 +56,8 @@ function _atuin_preexec --on-event fish_preexec
 end
 
 function check_atuin_capture --argument-names expected
-    emit fish_preexec "$__test_replacement"
+    test "$__test_replacement" = "$__reef_submission_token"; or fail 'editor did not receive the dispatcher'
+    emit fish_preexec "$__test_replacement" >/dev/null
     test "$__test_atuin_input" = "$expected"; or fail 'Atuin did not receive the original Bash input'
     test "$__test_capture_count" = 1; or fail 'Atuin hook ran more than once'
 end
@@ -96,9 +102,9 @@ done'
 reset_case "$loop"
 __reef_execute
 set -l expected "__reef_run_bash bash-exec -- "(string escape -- "$loop")
-test "$__test_replacement" = "$expected"; or fail "C-style loop fallback mismatch\nexpected: $expected\nactual:   $__test_replacement"
+test "$__reef_pending_command" = "$expected"; or fail 'C-style loop fallback mismatch'
 check_atuin_capture "$loop"
-test "$__test_chained" = true; or fail 'fallback was not executed'
+test "$__test_reader_execute" = true; or fail 'fallback was not submitted to the reader'
 set -l wrapped_output (eval "$__test_replacement" 2>&1 | string collect)
 test "$wrapped_output" = "0
 1
@@ -111,7 +117,7 @@ set -l trailing (printf '%s\n\n' "$loop" | string collect -N)
 reset_case "$trailing"
 __reef_execute
 set expected "__reef_run_bash bash-exec -- "(string escape -- "$trailing")
-test "$__test_replacement" = "$expected"; or fail 'trailing newlines changed'
+test "$__reef_pending_command" = "$expected"; or fail 'trailing newlines changed'
 check_atuin_capture "$trailing"
 
 # Comments and heredoc boundaries are line-sensitive and must remain intact.
@@ -121,7 +127,7 @@ hello
 EOF'
 reset_case "$heredoc"
 __reef_execute
-string match -q '__reef_run_bash bash-exec*' -- "$__test_replacement"; or fail 'heredoc did not use Bash fallback'
+string match -q '__reef_run_bash bash-exec*' -- "$__reef_pending_command"; or fail 'heredoc did not use Bash fallback'
 check_atuin_capture "$heredoc"
 set -l heredoc_output (eval "$__test_replacement" 2>&1 | string collect)
 test "$heredoc_output" = hello; or fail 'heredoc quoting changed'
@@ -132,7 +138,7 @@ second"
 printf "%s\\n" "$REEF_MULTILINE"'
 reset_case "$exports"
 __reef_execute
-string match -q '__reef_run_bash bash-exec*' -- "$__test_replacement"; or fail 'multiline export did not use Bash fallback'
+string match -q '__reef_run_bash bash-exec*' -- "$__reef_pending_command"; or fail 'multiline export did not use Bash fallback'
 check_atuin_capture "$exports"
 
 # Native Fish multiline syntax must still go through Fish unchanged.
@@ -148,13 +154,13 @@ test "$__test_chained" = true; or fail 'native Fish command was not executed nat
 set -l one_line 'for ((i=0; i<2; i++)); do echo "$i"; done'
 reset_case "$one_line"
 __reef_execute
-set -q __test_replacement; or fail 'one-line Bash was not translated'
-not string match -q '__reef_run_bash*' -- "$__test_replacement"; or fail 'one-line Bash unexpectedly bypassed translation'
+set -q __reef_pending_command; or fail 'one-line Bash was not translated'
+not string match -q '__reef_run_bash*' -- "$__reef_pending_command"; or fail 'one-line Bash unexpectedly bypassed translation'
 check_atuin_capture "$one_line"
 
 reset_case " $one_line"
 __reef_execute
-string match -q ' *' -- "$__test_replacement"; or fail 'rewrite dropped the history exclusion prefix'
+test "$__reef_original_command" = " $one_line"; or fail 'submission dropped the history exclusion prefix'
 check_atuin_capture " $one_line"
 
 reset_case "$one_line"
@@ -189,7 +195,7 @@ set -g reef_persist_mode state
 set -g __reef_state_file "$__test_dir/state file"
 reset_case "$failing"
 __reef_execute
-string match -q "__reef_run_bash bash-exec --state-file *" -- "$__test_replacement"; or fail 'state fallback was not selected'
+string match -q "__reef_run_bash bash-exec --state-file *" -- "$__reef_pending_command"; or fail 'state fallback was not selected'
 check_atuin_capture "$failing"
 eval "$__test_replacement"
 test $status = 42; or fail 'stateful Bash status was lost'
@@ -201,7 +207,7 @@ set -g __reef_daemon_socket "$__test_dir/bash socket"
 command reef daemon start --socket "$__reef_daemon_socket"; or fail 'could not start daemon'
 reset_case "$failing"
 __reef_execute
-string match -q '__reef_run_bash daemon exec *' -- "$__test_replacement"; or fail 'daemon fallback was not selected'
+string match -q '__reef_run_bash daemon exec *' -- "$__reef_pending_command"; or fail 'daemon fallback was not selected'
 check_atuin_capture "$failing"
 eval "$__test_replacement"
 test $status = 42; or fail 'daemon Bash status was lost'

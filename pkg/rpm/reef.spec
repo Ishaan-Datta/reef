@@ -9,7 +9,7 @@ Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
 BuildRequires:  rust >= 1.85
 BuildRequires:  cargo >= 1.85
 
-Requires:       fish
+Requires:       fish >= 4.0
 Requires:       bash
 
 %description

@@ -32,9 +32,137 @@ function __reef_chain_enter
     end
 end
 
+# Fish must execute a command to preserve its status and job control. This
+# invisible separator is the name of a function, never the user's source code.
+set -g __reef_submission_token " "\u2063
+
+function __reef_restore_submission_hooks
+    for name in $__reef_submission_hooks
+        functions --erase $name
+        if functions --query __reef_saved_$name
+            functions --copy __reef_saved_$name $name
+            functions --erase __reef_saved_$name
+        end
+    end
+    set -e __reef_submission_hooks
+end
+
 function __reef_clear_submission
-    set -e __reef_submitted_command
+    __reef_restore_submission_hooks
     set -e __reef_original_command
+    set -e __reef_pending_command
+    set -e __reef_visible_prompt
+    set -e __reef_visible_mode
+end
+
+function __reef_reset_submission --on-event fish_prompt --on-event fish_cancel
+    if set -q __reef_pending_command
+        __reef_clear_submission
+    end
+end
+
+function __reef_replace_submission_hook --argument-names name
+    functions --query $name; or return 0
+    functions --copy $name __reef_saved_$name; or return 1
+    set -ga __reef_submission_hooks $name
+    functions --erase $name
+    functions --copy __reef_submit_$name $name
+end
+
+function __reef_submit_fish_prompt
+    # Command substitutions split prompt output the same way Fish does when
+    # running its prompt functions. Keep the lines for the terminal to wrap.
+    set -g __reef_visible_prompt (__reef_saved_fish_prompt $argv)
+    printf '\u2063'
+end
+
+function __reef_submit_fish_mode_prompt
+    set -g __reef_visible_mode (__reef_saved_fish_mode_prompt $argv)
+end
+
+function __reef_submit_fish_right_prompt
+    # The right prompt can overlap the submitted text. Fish draws it normally
+    # again as soon as the next editable prompt opens.
+end
+
+function __reef_submit_fish_should_add_to_history
+    if test "$argv[1]" = "$__reef_submission_token"
+        return 1
+    end
+    __reef_saved_fish_should_add_to_history $argv
+end
+
+function __reef_can_repaint_submission
+    test -t 1; and test -n "$TERM"; and test "$TERM" != dumb
+    and test "$COLUMNS" -ge 3
+    and test -z "$SHELL_PROMPT_PREFIX"; and test -z "$SHELL_PROMPT_SUFFIX"
+    and functions --query fish_prompt
+    or return 1
+
+    set -l handlers (functions --handlers)
+    # Erasing an event handler also unregisters it from Fish.
+    string match -qr -- '\s+(fish_prompt|fish_mode_prompt|fish_right_prompt)$' $handlers; and return 1
+
+    # An earlier hook that prints can move the cursor away from the placeholder.
+    # Fish's vi hook only sets the cursor shape. Direnv's hook is silent unless
+    # it has queued an environment refresh for Enter.
+    set -l silent_preexec fish_vi_cursor_handle_preexec
+    if not set -q __direnv_export_again
+        set silent_preexec "$silent_preexec|__direnv_export_eval_2"
+    end
+    set -l preexec (string match -rg -- '^fish_preexec\s+(\S+)$' $handlers |
+        string match -rv -- "^($silent_preexec)\$")
+    test "$preexec[1]" = __reef_present_submission
+end
+
+function __reef_record_history --argument-names original
+    # Fish can offer a rejected history entry for immediate recall.
+    builtin history delete --exact --case-sensitive -- "$__reef_submission_token"
+    if functions --query fish_should_add_to_history
+        fish_should_add_to_history "$original" >/dev/null; or return
+    else if string match -q ' *' -- "$original"
+        return
+    end
+    builtin history append -- "$original"
+end
+
+function __reef_present_submission --on-event fish_preexec
+    if not set -q __reef_pending_command
+        return
+    end
+    if test "$argv[1]" != "$__reef_submission_token"
+        __reef_clear_submission
+        return
+    end
+
+    __reef_restore_submission_hooks
+    if set -q __reef_visible_prompt
+        # Fish ends the one-row placeholder with a newline. Redraw just that
+        # row, leaving earlier output and Fish's next prompt repaint alone.
+        printf '\e[A\r\e[K'
+        printf '%s' $__reef_visible_mode
+        if set -q __reef_visible_prompt[2]
+            printf '%s\n' $__reef_visible_prompt[1..-2]
+        end
+        printf '%s\e[m' "$__reef_visible_prompt[-1]"
+    end
+    # Leave terminal controls out of the transcript, but pass the exact input
+    # to history and Bash. string replace supplies the final output newline.
+    string replace -ra -- '[\x00-\x08\x0b-\x1f\x7f-\x9f]' '�' "$__reef_original_command"
+    __reef_record_history "$__reef_original_command"
+end
+
+function \u2063
+    set -l previous_status $status
+    set -q __reef_pending_command; or return 1
+    set -l command "$__reef_pending_command"
+    __reef_clear_submission
+    __reef_return_status $previous_status
+    eval "$command"
+end
+
+function __reef_return_status
+    return $argv[1]
 end
 
 # Delegate capture to Atuin's existing hook, substituting the original text
@@ -50,29 +178,38 @@ function __reef_setup_atuin
     functions --erase _atuin_preexec
 
     function _atuin_preexec --on-event fish_preexec
-        if set -q __reef_submitted_command; and test "$argv[1]" = "$__reef_submitted_command"
+        if set -q __reef_pending_command; and test "$argv[1]" = "$__reef_submission_token"
             set argv[1] "$__reef_original_command"
         end
-        __reef_clear_submission
         __reef_atuin_preexec $argv
-    end
-
-    function __reef_reset_submission --on-event fish_prompt
-        __reef_clear_submission
     end
 end
 
 function __reef_submit --argument-names original replacement
-    # Fish's default history policy treats a leading space as private.
-    if string match -q ' *' -- "$original"; and not string match -q ' *' -- "$replacement"
-        set replacement " $replacement"
+    commandline -r -- "$__reef_submission_token"; or return
+    set -g __reef_original_command "$original"
+    set -g __reef_pending_command "$replacement"
+
+    set -l repaint false
+    if __reef_can_repaint_submission
+        if __reef_replace_submission_hook fish_prompt
+            and __reef_replace_submission_hook fish_right_prompt
+            and __reef_replace_submission_hook fish_mode_prompt
+            set repaint true
+        else
+            __reef_restore_submission_hooks
+        end
     end
-    commandline -r -- "$replacement"; or return
-    if functions -q __reef_atuin_preexec
-        set -g __reef_submitted_command "$replacement"
-        set -g __reef_original_command "$original"
+    if not __reef_replace_submission_hook fish_should_add_to_history
+        __reef_clear_submission
+        commandline -r -- "$original"
+        return 1
     end
-    __reef_chain_enter
+    if test "$repaint" = true
+        commandline -f repaint execute
+    else
+        commandline -f execute
+    end
 end
 
 function __reef_run_bash
@@ -216,6 +353,7 @@ end
 
 # --- Cleanup on fish exit ---
 function __reef_cleanup --on-event fish_exit
+    __reef_clear_submission
     if set -q __reef_state_file; and test -f "$__reef_state_file"
         rm -f "$__reef_state_file"
     end
@@ -323,6 +461,11 @@ end
 # that also bind Enter. This lets us capture their handler and chain to it.
 function __reef_setup --on-event fish_prompt
     functions -e __reef_setup
+
+    if string match -qr '^[0-3]\.' -- "$version"
+        printf '%s\n' 'reef: interactive integration requires Fish 4.0 or newer' >&2
+        return
+    end
 
     __reef_setup_atuin
 
