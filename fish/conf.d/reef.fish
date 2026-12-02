@@ -136,19 +136,30 @@ function __reef_present_submission --on-event fish_preexec
     end
 
     __reef_restore_submission_hooks
+    set -l lines (string split \n -- "$__reef_original_command")
     if set -q __reef_visible_prompt
         # Fish ends the one-row placeholder with a newline. Redraw just that
         # row, leaving earlier output and Fish's next prompt repaint alone.
+        set -l prompt "$__reef_visible_prompt[-1]"
         printf '\e[A\r\e[K'
-        printf '%s' $__reef_visible_mode
         if set -q __reef_visible_prompt[2]
+            printf '%s' $__reef_visible_mode
             printf '%s\n' $__reef_visible_prompt[1..-2]
+        else
+            set prompt (printf '%s' $__reef_visible_mode "$prompt" | string collect -N)
         end
-        printf '%s\e[m' "$__reef_visible_prompt[-1]"
+        printf '%s\e[m' "$prompt"
+
+        # Fish aligns continuation lines with the end of the left prompt.
+        if set -q lines[2]
+            set -l prompt_width (string length --visible -- "$prompt")
+            set -l padding (string repeat --count (math "$prompt_width[-1] % $COLUMNS") ' ')
+            set lines[2..-1] "$padding"$lines[2..-1]
+        end
     end
     # Leave terminal controls out of the transcript, but pass the exact input
-    # to history and Bash. string replace supplies the final output newline.
-    string replace -ra -- '[\x00-\x08\x0b-\x1f\x7f-\x9f]' '�' "$__reef_original_command"
+    # to history and Bash.
+    string replace -ra -- '[\x00-\x08\x0b-\x1f\x7f-\x9f]' '�' $lines
     __reef_record_history "$__reef_original_command"
 end
 

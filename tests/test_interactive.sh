@@ -40,7 +40,7 @@ function fish_prompt
             set header 'left header refreshed'
         end
     end
-    printf '%s\nfish-%s> ' "$header" $previous_status
+    printf '%s\n\e[36mfish-%s> \e[m' "$header" $previous_status
 end
 
 function fish_right_prompt
@@ -167,13 +167,19 @@ echo $REEF_TEST'
 wait_for '^hello$'
 first_command='^fish-0> export REEF_TEST=hello( +right-prompt)?$'
 wait_for "$first_command"
-wait_for '^echo \$REEF_TEST$'
+wait_for '^ {8}echo \$REEF_TEST$'
 
-submit "cat <<'EOF'
+wait_for_prompt
+paste "cat <<'EOF'
 reef heredoc output
 EOF"
+# Add spaces in the editor because Fish can normalize indentation on paste.
+terminal send-keys -t "$pane" Up Home Space Space
+enter
 wait_for '^fish-0> cat <<'
-wait_for '^reef heredoc output$'
+wait_for '^ {10}reef heredoc output$'
+wait_for '^ {8}EOF$'
+wait_for '^ {2}reef heredoc output$'
 
 long=1234567890123456789012345678901234567890123456789012345678901234567890
 submit "export REEF_LONG=$long
