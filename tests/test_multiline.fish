@@ -231,6 +231,18 @@ REEF_BASH_LOCAL=kept
 reef_test_function() { [[ $REEF_BASH_LOCAL == kept ]]; }
 alias reef_test_alias=reef_test_function'; or fail 'could not define Bash function and alias'
 
+reset_case 'reef_test_alias'
+__reef_execute
+eval "$__test_replacement"; or fail 'Bash-only alias did not run through the Fish dispatcher'
+
+__reef_run_bash daemon exec --socket "$__reef_daemon_socket" -- 'reef_test_127() { export REEF_TEST_127=applied; return 127; }'
+or fail 'could not define a Bash function that returns 127'
+reset_case 'reef_test_127'
+__reef_execute
+eval "$__test_replacement"
+test $status = 127; or fail 'Bash function status 127 was lost'
+test "$REEF_TEST_127" = applied; or fail 'a Bash function returning 127 was treated as missing'
+
 set -gx REEF_PROJECT_LOAD first
 set -gx REEF_PROJECT_REMOVE present
 cd "$project"; or fail 'could not enter project directory'

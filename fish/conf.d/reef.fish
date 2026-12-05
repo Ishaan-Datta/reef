@@ -320,12 +320,31 @@ function __reef_execute
     command reef detect --quick -- "$cmd" 2>/dev/null
     set -l bash_detected $status
     if test "$reef_persist_mode" = full; and set -q __reef_daemon_socket
-        set -l first_word (string match -rg '^\s*([^\s|;&]+)' -- "$cmd")
+        set -l first_word (string match -rg '^\s*([^\s|;&<>]+)' -- "$cmd")
         if test $bash_detected -eq 0; or begin; set -q first_word[1]; and not type -q -- "$first_word"; end
+            set -l keep_127_output false
+            if test $bash_detected -eq 0
+                set keep_127_output true
+            else if string match -qr -- '^[-A-Za-z0-9_./+:@%]+$' "$first_word"
+                # Look up literal names before replacing Fish's command line.
+                set -l lookup "\builtin type -t -- '$first_word' >/dev/null ||
+                    \builtin declare -F -- command_not_found_handle >/dev/null ||
+                    (\builtin exit 127)"
+                __reef_run_bash daemon exec --socket "$__reef_daemon_socket" -- "$lookup"
+                switch $status
+                    case 0
+                        set keep_127_output true
+                    case 127
+                        __reef_chain_enter
+                        return
+                    case '*'
+                        return
+                end
+            end
             if __reef_confirm_prompt daemon
                 set -l socket (string escape -- "$__reef_daemon_socket")
                 set -l safe_cmd (string escape -- "$cmd")
-                if test $bash_detected -eq 0
+                if test "$keep_127_output" = true
                     __reef_submit "$cmd" "__reef_run_bash daemon exec --socket $socket --keep-127-output -- $safe_cmd"
                 else
                     __reef_submit "$cmd" "__reef_daemon_or_fish $socket $safe_cmd"

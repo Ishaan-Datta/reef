@@ -98,6 +98,7 @@ echo $REEF_TEST'
         end
     end
 
+    set -p fish_function_path "$REEF_TEST_ROOT/fish/functions"
     builtin source "$REEF_TEST_ROOT/fish/conf.d/reef.fish"
 end
 FISH
@@ -159,6 +160,19 @@ wait_for_prompt() {
 submit 'reef persist full --silent'
 submit 'reef persist status'
 wait_for '^reef: persist mode: full$'
+submit 'reef_missing_test ix'
+wait_for '^fish: Unknown command: reef_missing_test$'
+submit 'echo "MISSING_STATUS:$status"'
+wait_for '^MISSING_STATUS:127$'
+submit 'reef_missing_branch || echo FISH_RECOVERED'
+wait_for '^fish: Unknown command: reef_missing_branch$'
+wait_for '^FISH_RECOVERED$'
+if [[ $(capture | grep -c '^fish: Unknown command: reef_missing_test$') != 1 ]] ||
+    grep -Eq 'reef_missing_(test|branch): command not found|in function|called on line' <<< "$(capture)"; then
+    printf 'test_interactive: missing command printed extra diagnostics\n' >&2
+    capture >&2
+    exit 1
+fi
 submit 'test_snapshot_prompt'
 wait_for '^PROMPT_SAVED$'
 
